@@ -209,7 +209,7 @@ def integrity(fin, status_rows):
         if v <= 0:
             issues.append(dict(level="경고", item=f"{q} 매출", detail="0 이하 — 4분기 산출(연간−3Q누적) 오류 가능"))
     for s in status_rows:
-        if s["status"] in ("FAILED", "CONFIG_REQUIRED", "MANUAL_REQUIRED"):
+        if s["status"] in ("FAILED", "CONFIG_REQUIRED", "MANUAL_REQUIRED", "PAUSED"):
             issues.append(dict(level="수집", item=s["source"], detail=f"{s['status']} · {(s.get('message') or '')[:120]}"))
     return issues
 

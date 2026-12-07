@@ -19,6 +19,15 @@ naver_api:
   hub_url: "https://naverapihub.apigw.ntruss.com/search-trend/v1/search"
   legacy_url: "https://openapi.naver.com/v1/datalab/search"
 
+# Google Trends(pytrends) 429 대응 — GitHub Actions IP는 구글이 자주 차단함
+google_trends_policy:
+  max_attempts_per_geo: 3          # 429일 때만 재시도 (첫 시도 포함)
+  backoff_sec: [60, 180]           # 재시도 전 대기(초)
+  breaker_consecutive_429: 4       # 한 실행에서 429 연속 4회 → 그 실행의 나머지 GT 요청 전부 중단 (최대 대기 ~4분)
+  stop_after_failed_runs: 3        # 종목별 '전 국가 실패'한 수집일이 연속 3일(=보통 3주) → cooldown_days 동안 요청 안 함 (0이면 끔)
+  cooldown_days: 14
+  skip_if_done_this_week: true     # 이번 주 이미 받은 국가는 백업 크론·재실행 때 다시 요청 안 함
+
 nowcast:
   direction_threshold: 0.03      # QoQ ±3% 이내면 NEUTRAL
   min_obs_for_beta: 4            # 탄력성(beta) 추정에 필요한 최소 분기 수. 미달 시 beta=1 (가정치로 표시)

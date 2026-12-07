@@ -51,6 +51,8 @@ class Ctx:
         self.s = requests.Session()
         self.s.headers["User-Agent"] = UA
         self.today = date.today()
+        # Google Trends 차단기: 종목을 넘어 한 실행 전체에서 공유
+        self.gt_breaker = {"open": False, "consecutive_429": 0, "attempts_429": 0}
 
     def get(self, url, **kw):
         time.sleep(self.sleep)                      # 요청 간격 준수
@@ -71,6 +73,14 @@ class ManualRequired(Exception):
     """수동 입력이 필요함."""
 
 
+class Skipped(Exception):
+    """할 일이 없어 건너뜀 (예: 이번 주 이미 수집 완료). 실패 아님."""
+
+
+class Paused(Exception):
+    """연속 실패로 일정 기간 요청을 멈춤. 대시보드 '수집' 경고에 표시된다."""
+
+
 def run_source(ctx, company, source, fn, *args):
     """소스 하나를 실행하고 결과를 run_log에 남긴다. 예외는 절대 밖으로 던지지 않는다."""
     try:
@@ -83,6 +93,12 @@ def run_source(ctx, company, source, fn, *args):
     except ManualRequired as e:
         db.log_run(ctx.con, company, source, "MANUAL_REQUIRED", 0, str(e))
         print(f"  [MAN]  {source:<16} {e}")
+    except Skipped as e:
+        db.log_run(ctx.con, company, source, "SKIPPED", 0, str(e))
+        print(f"  [SKIP] {source:<16} {e}")
+    except Paused as e:
+        db.log_run(ctx.con, company, source, "PAUSED", 0, str(e))
+        print(f"  [PAUSE]{source:<16} {e}")
     except Exception as e:  # noqa: BLE001 - 파이프라인 보호가 목적
         db.log_run(ctx.con, company, source, "FAILED", 0, f"{type(e).__name__}: {e}")
         print(f"  [FAIL] {source:<16} {type(e).__name__}: {e}")
@@ -143,37 +159,143 @@ def collect_naver(ctx, company, ccfg):
 # -----------------------------------------------------------------------------
 # 2) Google Trends (해외 보조 지표, 실패 허용)
 # -----------------------------------------------------------------------------
+GT_POLICY_DEFAULT = dict(
+    max_attempts_per_geo=3,          # 429일 때만 재시도 (첫 시도 포함 횟수)
+    backoff_sec=[60, 180],           # 재시도 전 대기 (초). 시도 횟수-1 개 사용
+    breaker_consecutive_429=4,       # 한 실행 안에서 429가 연속 n회 → 이번 실행의 나머지 GT 요청 전부 중단
+    stop_after_failed_runs=3,        # 종목별로 '전 국가 실패'한 날(같은 날 재실행은 1일)이 연속 n일 → cooldown_days 동안 GT 요청 안 함
+    cooldown_days=14,
+    skip_if_done_this_week=True,     # 이번 주(월요일 기준)에 이미 받은 국가는 다시 요청 안 함 (백업 크론·push 재실행 대비)
+)
+
+
+def _is_429(e):
+    if type(e).__name__ == "TooManyRequestsError":
+        return True
+    resp = getattr(e, "response", None)
+    return getattr(resp, "status_code", None) == 429
+
+
+def _parse_failed_geos(msg):
+    return {part.split(":")[0].strip() for part in (msg or "").split(";") if ":" in part}
+
+
+def _gt_done_geos_this_week(ctx, company, geos):
+    """이번 주 OK 실행에서 실제로 받은 국가 집합 (같은 실행의 partial 실패 국가는 제외)."""
+    since = week_start(ctx.today) + "T00:00:00Z"
+    logs = ctx.con.execute(
+        "SELECT run_at, source, status, message FROM run_log WHERE company=? AND run_at>=? "
+        "AND source IN ('google_trends','google_trends_partial') ORDER BY run_at", (company, since)).fetchall()
+    partial = [(datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ"), m) for t, s, st, m in logs
+               if s == "google_trends_partial" and st == "FAILED"]
+    done = set()
+    for t, s, st, m in logs:
+        if s != "google_trends" or st != "OK":
+            continue
+        tt = datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ")
+        failed = set()
+        for pt, pm in partial:                      # 같은 실행의 partial 기록은 몇 초 이내에 남음
+            if abs((pt - tt).total_seconds()) <= 120:
+                failed |= _parse_failed_geos(pm)
+        done |= set(geos) - failed
+    return done
+
+
+def _gt_paused_until(ctx, company, pol):
+    """최근 '실제 시도한 날'(SKIPPED/PAUSED 제외)이 연속 n일 모두 FAILED면 마지막 실패일 + cooldown 날짜를 돌려준다.
+    같은 날 재실행 여러 번은 하루로 친다 — 수동 재실행 몇 번으로 2주간 멈추지 않도록."""
+    n = int(pol["stop_after_failed_runs"])
+    if n <= 0:
+        return None
+    rows = ctx.con.execute(
+        "SELECT substr(run_at,1,10) AS d, SUM(status!='FAILED') FROM run_log WHERE company=? AND source='google_trends' "
+        "AND status NOT IN ('SKIPPED','PAUSED') GROUP BY d ORDER BY d DESC LIMIT ?", (company, n)).fetchall()
+    if len(rows) < n or any(ok for _, ok in rows):
+        return None
+    until = date.fromisoformat(rows[0][0]) + timedelta(days=int(pol["cooldown_days"]))
+    return until if ctx.today < until else None
+
+
 def collect_gtrends(ctx, company, ccfg):
     gt = ccfg.get("google_trends") or {}
     if not gt.get("keywords"):
         raise ConfigRequired("google_trends.keywords 비어 있음")
+    pol = {**GT_POLICY_DEFAULT, **(ctx.cfg.get("google_trends_policy") or {})}
+    geos = list(gt.get("geos", []))
+
+    # (1) 연속 실패로 일시 중단 중이면 요청하지 않음
+    until = _gt_paused_until(ctx, company, pol)
+    if until:
+        raise Paused(f"전 국가 실패 {pol['stop_after_failed_runs']}일(수집일) 연속 → {until.isoformat()}까지 요청 중단 "
+                     f"(재개하려면 config.yaml google_trends_policy.stop_after_failed_runs: 0)")
+    # (2) 이번 주에 이미 받은 국가는 건너뜀
+    if pol["skip_if_done_this_week"]:
+        done = _gt_done_geos_this_week(ctx, company, geos)
+        todo = [g for g in geos if g not in done]
+        if not todo:
+            raise Skipped(f"이번 주 전 국가 수집 완료 ({', '.join(geos)})")
+    else:
+        todo = geos
+    # (3) 이번 실행에서 이미 차단기가 열렸으면 요청하지 않음
+    br = ctx.gt_breaker
+    if br["open"]:
+        raise RuntimeError(f"이번 실행 중단(429 연속 {br['consecutive_429']}회) — 미수집: {', '.join(todo)}")
+
     try:
         from pytrends.request import TrendReq   # 2025-04 아카이브된 비공식 라이브러리
     except ImportError as e:
         raise ConfigRequired("pytrends 미설치") from e
-    py = TrendReq(hl="en-US", tz=0, timeout=(10, 25))
+    new_client = lambda: TrendReq(hl="en-US", tz=0, timeout=(10, 25))
+    py = new_client()
     rows, errors = [], []
-    for geo in gt.get("geos", []):
-        try:
-            time.sleep(max(ctx.sleep, 6))           # 429 회피용으로 길게 대기
-            py.build_payload(gt["keywords"][:5], timeframe="today 5-y", geo=geo)
-            df = py.interest_over_time()
-            if df.empty:
-                errors.append(f"{geo}: empty"); continue
-            for ts, rec in df.iterrows():
-                if rec.get("isPartial"):            # 진행 중인 주는 저장하지 않음
-                    continue
-                for kw in gt["keywords"][:5]:
-                    rows.append(dict(company=company, source="google_trends", metric="search_index",
-                                     entity=kw, geo=geo, period_type="W",
-                                     period=week_start(ts.date()), value=float(rec[kw]), unit="index(0-100)"))
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"{geo}: {type(e).__name__}")
+    backoff = list(pol["backoff_sec"])
+    for gi, geo in enumerate(todo):
+        if br["open"]:
+            errors.extend(f"{g}: CircuitOpen" for g in todo[gi:])
+            break
+        for attempt in range(1, int(pol["max_attempts_per_geo"]) + 1):
+            try:
+                time.sleep(max(ctx.sleep, 6))       # 429 회피용 기본 간격
+                py.build_payload(gt["keywords"][:5], timeframe="today 5-y", geo=geo)
+                df = py.interest_over_time()
+                br["consecutive_429"] = 0
+                if df.empty:
+                    errors.append(f"{geo}: empty"); break
+                for ts, rec in df.iterrows():
+                    if rec.get("isPartial"):        # 진행 중인 주는 저장하지 않음
+                        continue
+                    for kw in gt["keywords"][:5]:
+                        rows.append(dict(company=company, source="google_trends", metric="search_index",
+                                         entity=kw, geo=geo, period_type="W",
+                                         period=week_start(ts.date()), value=float(rec[kw]), unit="index(0-100)"))
+                break
+            except Exception as e:  # noqa: BLE001
+                if not _is_429(e):
+                    errors.append(f"{geo}: {type(e).__name__}"); break
+                br["consecutive_429"] += 1
+                br["attempts_429"] += 1
+                if br["consecutive_429"] >= int(pol["breaker_consecutive_429"]):
+                    br["open"] = True
+                    print(f"    google_trends: 429 연속 {br['consecutive_429']}회 → 이번 실행의 나머지 GT 요청 중단")
+                if br["open"] or attempt >= int(pol["max_attempts_per_geo"]):
+                    errors.append(f"{geo}: TooManyRequestsError(x{attempt})"); break
+                wait = backoff[min(attempt - 1, len(backoff) - 1)] if backoff else 60
+                print(f"    google_trends {geo}: 429 → {wait}s 후 재시도 ({attempt + 1}/{pol['max_attempts_per_geo']})")
+                time.sleep(wait)
+                py = new_client()                   # 쿠키 새로 받기
+    skipped_note = f" (이번 주 완료분 건너뜀: {', '.join(g for g in geos if g not in todo)})" if len(todo) < len(geos) else ""
+    if not rows and len(todo) < len(geos):
+        # 이번 주 일부 국가는 이미 확보 → 전체 실패로 치지 않고 부분 실패로 기록 (연속 실패 카운트에서 제외)
+        db.log_run(ctx.con, company, "google_trends_partial", "FAILED", 0, "; ".join(errors) + skipped_note)
+        return 0
     if not rows:
-        raise RuntimeError("; ".join(errors) or "no data")
+        raise RuntimeError("; ".join(errors) if errors else "no data")
     n = db.upsert_metrics(ctx.con, rows)
     if errors:
         db.log_run(ctx.con, company, "google_trends_partial", "FAILED", 0, "; ".join(errors))
+    elif len(todo) < len(geos):
+        # 앞선 실행의 부분 실패를 이번에 보완 → 대시보드 상태도 정상으로 갱신
+        db.log_run(ctx.con, company, "google_trends_partial", "OK", 0, f"보완 수집: {', '.join(todo)}")
     return n
 
 

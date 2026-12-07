@@ -81,7 +81,7 @@ def auto_summary(nc, status):
                      f"{nc['revenue_base']/1e8:,.0f}억원, β={nc['beta']:.2f} · {nc['beta_note']})")
     else:
         lines.append("매출 추정 불가: 기준 분기 매출 또는 신호 부족")
-    bad = [s["source"] for s in status if s["status"] in ("FAILED", "MANUAL_REQUIRED", "CONFIG_REQUIRED")]
+    bad = [s["source"] for s in status if s["status"] in ("FAILED", "MANUAL_REQUIRED", "CONFIG_REQUIRED", "PAUSED")]
     lines.append("데이터 점검 필요: " + ", ".join(bad) if bad else "모든 소스 정상 수집")
     return lines
 

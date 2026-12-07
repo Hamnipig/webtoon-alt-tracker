@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS run_log (
     run_at   TEXT NOT NULL,
     company  TEXT NOT NULL,
     source   TEXT NOT NULL,
-    status   TEXT NOT NULL,        -- OK / FAILED / SKIPPED / CONFIG_REQUIRED / MANUAL_REQUIRED
+    status   TEXT NOT NULL,        -- OK / FAILED / SKIPPED / PAUSED / CONFIG_REQUIRED / MANUAL_REQUIRED
     rows     INTEGER,
     message  TEXT
 );
