@@ -48,6 +48,15 @@ companies:
     #   독립리서치 아리스 "일본 비중 전체 매출의 30~40%" → 중간값 35%
     default_overseas_share: 0.35
 
+    # 대시보드 문구 (종목별)
+    labels:
+      chat_title: "탑툰챗 국가별 주간 신규 대화 수 (캐릭터 카드 말풍선 수치 증분)"
+      chat_note: "한국·일본·대만·글로벌 탑툰챗 사이트별. 말풍선 수치 = 대화 수(대화방·이용자 수로 추정)."
+      chat_name: "탑툰챗"
+      rank_views_note: "탑툰 TOP100(toptoon.com/ranking)의 작품별 누적 조회수 기준."
+      rank_promo_note: "탑툰 랭킹에는 프로모션 표시가 없어 이 종목은 비어 있습니다."
+      ip_note: "카탈로그 기준 비중이며 매출 비중이 아닙니다. 외부 IP(노벨피아 등) 비중이 오르면 지급수수료 계정 변동을 함께 확인하세요."
+
     naver_datalab:               # 한국 검색량 → 국내 모델
       groups:
         - {name: "탑툰", keywords: ["탑툰", "toptoon"]}
@@ -116,6 +125,14 @@ companies:
     name: "키다리스튜디오"
     stock_code: "020120"
     enabled: true
+    labels:
+      chat_title: "티즈 주간 신규 메시지 수 (캐릭터 카드 종이비행기 수치 증분)"
+      chat_note: "티즈(myteaz.io, 2026-10 출시)는 한국 사이트만 운영. 종이비행기 수치 = 보낸 메시지 수로 추정. 봄툰·레진 자사 IP 기반."
+      chat_name: "티즈"
+      rank_views_note: "레진·봄툰 랭킹은 작품별 조회수를 공개하지 않아 이 종목은 계산되지 않습니다."
+      rank_promo_note: "프로모션 비중 = 이벤트·할인·n화 무료 표시가 붙은 작품 비율(레진 100위, 봄툰 실시간 20위). 자사 IP 비중 = 레진 랭킹 제작사 표기에 '키다리스튜디오'가 있는 작품 비율."
+      ip_note: ""
+
     # 레진엔터테인먼트는 2021-02 편입 → 백필 구간(2022~)에는 구조 단절 없음
     structural_breaks: {domestic_first_full_quarter: "2022Q1", overseas_regime_change: "2022Q1"}
     default_overseas_share: 0.5     # DART 지역 매출 파싱 전 임시값 (파싱되면 자동 교체)

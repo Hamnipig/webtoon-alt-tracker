@@ -154,6 +154,9 @@ function render(co) {
   const lastK = k[k.length - 1] || {};
   const seas = pv.seasonal || {};
   const n1 = x => x == null ? '–' : Number(x).toFixed(1);
+  const LB = co.labels || {};
+  const hasRankViews = Object.keys((co.rank || {})['주간 조회수 증분'] || {}).length > 0 || (LB.rank_views_note || '').includes('TOP100');
+  const hasPromo = Object.values((co.rank || {})['프로모션 비중'] || {}).some(v => v.some(p => p[1] > 0));
   const costKeys = [...new Set(k.flatMap(r => Object.keys(r).filter(x => x.startsWith('cost_'))))];
 
   app.innerHTML = `
@@ -211,7 +214,7 @@ function render(co) {
         <td class="n">${c.corr == null ? '–' : c.corr.toFixed(2)}</td><td class="n">${c.hit == null ? '–' : (c.hit*100).toFixed(0) + '%'}</td>
         <td><span class="badge b-${c.status === '채택' ? 'OK' : 'FAILED'}">${esc(c.status)}</span></td></tr>`).join('')}
       </table>
-      <div class="note">검증 대기 ${waiting.length}개: ${waiting.map(c => esc(c.indicator)).join(', ')} — 탑툰챗·티즈 활동량과 Similarweb은 이력이 쌓이면 자동으로 평가됩니다(최소 ${co.gate.n}개 분기 QoQ 필요).</div></div>
+      <div class="note">검증 대기 ${waiting.length}개: ${waiting.map(c => esc(c.indicator)).join(', ')} — 챗 활동량·랭킹 조회수·Similarweb은 이력이 쌓이면 자동으로 평가됩니다(최소 ${co.gate.n}개 분기 QoQ 필요).</div></div>
 
     <div class="card c5"><h2>정합성 점검 <span class="meta">· 경고 ${nIss('경고')} · 주의 ${nIss('주의')} · 수집 ${nIss('수집')}</span></h2>
       <table>${iss.map(i => `<tr><td><span class="badge b-${i.level === '경고' ? 'FAILED' : i.level === '주의' ? 'MANUAL_REQUIRED' : 'CONFIG_REQUIRED'}">${esc(i.level)}</span></td><td>${esc(i.item)}</td><td class="meta">${esc(i.detail)}</td></tr>`).join('') || '<tr><td class="empty">이상 없음</td></tr>'}</table>
@@ -237,17 +240,15 @@ function render(co) {
     <div class="card c6"><h2>국내/해외 분기 매출 (DART 주석, 누적 차감)</h2><div class="chartbox" id="ch-region"></div>
       <div class="note">국내·해외 매출은 연결 주석의 연초 누적값에서 직전 보고서 누적을 빼 만든 분기 단독값입니다. 회색(⚠) 분기는 공시 분류가 앞뒤 분기와 맞지 않아 추세 판단에서 제외하세요.</div></div>
     <div class="card c6"><h2>비용 / 매출 (지급수수료 · 광고선전비)</h2><div class="chartbox" id="ch-cost"></div>
-      <div class="note">지급수수료에는 플랫폼·결제 수수료, 외부 IP 로열티, AI 추론 비용이 섞여 있을 수 있습니다. 탑툰챗 IP 믹스와 함께 보세요.</div></div>
+      <div class="note">지급수수료에는 플랫폼·결제 수수료, 외부 IP 로열티, AI 추론 비용이 섞여 있을 수 있습니다. AI 캐릭터챗의 외부 IP 비중과 함께 보세요.</div></div>
 
-    <div class="card c6"><h2>랭킹 기반 소비량 (TOP100 작품 누적 조회수의 주간 증분)</h2><div class="chartbox" id="ch-rankviews"></div>
-      <div class="note">지난주와 이번 주에 모두 TOP100에 있던 작품만 비교합니다. 조회수가 공개된 랭킹(탑툰)에서만 계산되며, 두 번째 수집부터 값이 생깁니다.</div></div>
-    <div class="card c6"><h2>프로모션 강도 · 자사 IP 비중 (랭킹 상위 작품 기준)</h2><div class="chartbox" id="ch-rankpromo"></div>
-      <div class="note">프로모션 비중 = 이벤트·할인·n화 무료 표시가 붙은 작품 비율(레진 100위, 봄툰 실시간 20위). 높을수록 매출을 앞당기지만 마진을 깎습니다.
-      자사 IP 비중 = 레진 랭킹 제작사 표기에 '키다리스튜디오'가 있는 작품 비율.</div></div>
+    ${hasRankViews ? `<div class="card c6"><h2>랭킹 기반 소비량 (상위 작품 누적 조회수의 주간 증분)</h2><div class="chartbox" id="ch-rankviews"></div>
+      <div class="note">${esc(LB.rank_views_note || '')} 지난주와 이번 주에 모두 순위권에 있던 작품만 비교하며, 두 번째 수집부터 값이 생깁니다.</div></div>` : ''}
+    ${hasPromo ? `<div class="card c6"><h2>프로모션 강도 · 자사 IP 비중 (랭킹 상위 작품 기준)</h2><div class="chartbox" id="ch-rankpromo"></div>
+      <div class="note">${esc(LB.rank_promo_note || '')} 프로모션이 많을수록 매출을 앞당기지만 마진을 깎습니다.</div></div>` : ''}
 
-    <div class="card c12"><h2>탑툰챗 국가별 주간 신규 대화 수 (캐릭터 카드 말풍선 수치 증분)</h2><div class="chartbox" id="ch-chat"></div>
-      <div class="note">지난주와 이번 주에 모두 노출된 작품만 비교해서 신규 작품 진입 효과를 뺐습니다. 수치는 '25만' 같은 반올림 표기라 작은 증분은 0으로 보일 수 있습니다.
-      두 번째 주부터 값이 생깁니다.</div></div>
+    <div class="card c12"><h2>${esc(LB.chat_title || 'AI 캐릭터챗 주간 활동량')}</h2><div class="chartbox" id="ch-chat"></div>
+      <div class="note">${esc(LB.chat_note || '')} 지난주와 이번 주에 모두 노출된 캐릭터만 비교해 신규 진입 효과를 뺐습니다. 반올림 표기(예: 25만)라 작은 증분은 0으로 보일 수 있습니다.</div></div>
 
     <div class="card c6"><h2>원신호 백테스트 (검증 전 합산 신호 vs 실제 매출 QoQ)</h2>
       <table><tr><th>분기</th><th>모델</th><th class="n">신호</th><th class="n">실제</th><th>방향</th></tr>
@@ -260,9 +261,9 @@ function render(co) {
         국내 신호 vs 국내 매출: ${fmtHit(nc.backtest_stats.domestic_region)} · 해외 신호 vs 해외 매출: ${fmtHit(nc.backtest_stats.overseas_region)}<br>
         LOO 평균오차(QoQ) ${pct(nc.backtest_stats.loo_mae_qoq)} · 표본이 작아 적중률은 검증이 아니라 모니터링 지표입니다.</div></div>
 
-    <div class="card c6"><h2>탑툰챗 IP 출처 비중 (OPM 방향성 경고등)</h2><div class="chartbox" id="ch-ip"></div>
-      <div class="note">카탈로그 기준 비중이며 매출 비중이 아닙니다. 외부 IP(노벨피아 등) 비중이 오르면 지급수수료 계정 변동을 함께 확인하세요.
-      ${nc.event_elasticity ? `<br>프로모션 주간 검색 탄력성: ${pct(nc.event_elasticity.avg_uplift)} (n=${nc.event_elasticity.n})` : ''}</div></div>
+    ${Object.keys(co.ip_mix || {}).length ? `    <div class="card c6"><h2>${esc(LB.chat_name || 'AI 캐릭터챗')} IP 출처 비중 (OPM 방향성 경고등)</h2><div class="chartbox" id="ch-ip"></div>
+      <div class="note">${esc(LB.ip_note || '카탈로그 기준 비중이며 매출 비중이 아닙니다.')}
+      ${nc.event_elasticity ? `<br>프로모션 주간 검색 탄력성: ${pct(nc.event_elasticity.avg_uplift)} (n=${nc.event_elasticity.n})` : ''}</div></div>` : ''}
 
     <div class="card c6"><h2>감지된 이벤트 (공개 페이지 변경)</h2>
       <table><tr><th>감지일</th><th>내용</th><th>태그</th></tr>
@@ -335,11 +336,11 @@ function render(co) {
   ], {fmt: v => Number(v).toFixed(0)});
   lineChart(document.getElementById('ch-cost'), co.cost_ratio || {}, {fmt: v => (v*100).toFixed(0)+'%'});
   const rk = co.rank || {};
-  lineChart(document.getElementById('ch-rankviews'), rk['주간 조회수 증분'] || {}, {fmt: v => v >= 1e4 ? (v/1e4).toFixed(1)+'만' : Number(v).toFixed(0)});
+  if (document.getElementById('ch-rankviews')) lineChart(document.getElementById('ch-rankviews'), rk['주간 조회수 증분'] || {}, {fmt: v => v >= 1e4 ? (v/1e4).toFixed(1)+'만' : Number(v).toFixed(0)});
   const promo = {};
   Object.entries(rk['프로모션 비중'] || {}).forEach(([k, v]) => promo[k + ' 프로모션'] = v);
   Object.entries(rk['자사 IP 비중'] || {}).forEach(([k, v]) => { if (v.some(p => p[1] > 0)) promo[k + ' 자사 IP'] = v; });
-  lineChart(document.getElementById('ch-rankpromo'), promo, {fmt: v => (v*100).toFixed(0)+'%'});
+  if (document.getElementById('ch-rankpromo')) lineChart(document.getElementById('ch-rankpromo'), promo, {fmt: v => (v*100).toFixed(0)+'%'});
   lineChart(document.getElementById('ch-chat'), (co.chat || {})['주간 증분'] || {}, {fmt: v => v >= 1e4 ? (v/1e4).toFixed(1)+'만' : Number(v).toFixed(0)});
 
   const ip = co.ip_mix, ipKeys = Object.keys(ip);
@@ -347,7 +348,7 @@ function render(co) {
     const lab = [...new Set(ipKeys.flatMap(k => ip[k].map(p => p[0])))].sort();
     barChart(document.getElementById('ch-ip'), lab, ipKeys.map(k => {const m = new Map(ip[k]); return {label: k, data: lab.map(l => m.get(l) ?? 0)};}),
              {stacked: true, fmt: v => (v*100).toFixed(0)+'%'});
-  } else document.getElementById('ch-ip').innerHTML = '<div class="empty">config.yaml의 chat_catalog selector 설정 후 수집됩니다</div>';
+  }
 }
 
 function fmtHit(s) { return s && s.n ? `${(s.hit_ratio*100).toFixed(0)}% (n=${s.n})` : 'n=0'; }

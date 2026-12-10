@@ -197,6 +197,7 @@ def build_company(con, cid, ccfg, cfg, as_of):
     for k in ("domestic", "overseas"):          # 정합성 의심 분기는 차트에서 표시용으로 분리
         region[k + "_suspect"] = [p for p in region.get(k, []) if p[0] in sus]
     return dict(id=cid, name=ccfg["name"], stock_code=ccfg["stock_code"],
+                labels=ccfg.get("labels", {}),
                 preview=pv, kpis=evaluate.kpi_table(fin, issues, first_full=ccfg.get('structural_breaks', {}).get('domestic_first_full_quarter', '2000Q1')), issues=issues,
                 scorecard=[{k: v for k, v in c.items() if not k.startswith("_")} for c in cards],
                 valuation=evaluate.valuation(df, fin), gate=evaluate.GATE,
