@@ -844,7 +844,7 @@ def parse_card(text):
 _PW = {}
 
 
-def render_page(ctx, url):
+def render_page(ctx, url, scrolls=0):
     """JS로 그려지는 공개 페이지를 헤드리스 브라우저로 렌더링해 HTML을 돌려준다 (playwright 필요).
     사이트 내부 API는 호출하지 않고, 사람이 보는 화면과 같은 결과만 읽는다."""
     try:
@@ -859,6 +859,9 @@ def render_page(ctx, url):
     try:
         page.goto(url, wait_until="networkidle", timeout=45000)
         page.wait_for_timeout(2000)
+        for _ in range(scrolls):     # 무한 스크롤 목록: 사람이 내려 보는 것과 같은 방식으로 더 불러온다
+            page.mouse.wheel(0, 4000)
+            page.wait_for_timeout(1200)
         return page.content()
     finally:
         page.close()
@@ -906,7 +909,7 @@ def collect_chat_stats(ctx, company, ccfg):
                 pages_seen[path] = html
                 # 서버 HTML에 카드가 거의 없으면(목록을 JS로 그리는 경우) 브라우저 렌더링으로 한 번 더 읽는다
                 if found < 10 and not s.get("render"):
-                    rendered = render_page(ctx, url)
+                    rendered = render_page(ctx, url, scrolls=s.get("scrolls", 8))
                     if rendered:
                         harvest(rendered)
                         pages_seen[path] = rendered
@@ -934,6 +937,19 @@ def collect_chat_stats(ctx, company, ccfg):
             dump = {path: [[a["href"], re.sub(r"\s+", " ", a.get_text(" ", strip=True))[:200]]
                            for a in BeautifulSoup(h, "lxml").find_all("a", href=True)][:400]
                     for path, h in pages_seen.items()}
+            # 지난주 추적하던 캐릭터 상세 페이지 몇 개도 렌더링해 공개 수치가 있는지 확인
+            prev_ids = [r_[0] for r_ in ctx.con.execute(
+                "SELECT item_id FROM chat_items WHERE company=? AND site=? AND kind='character' AND snapshot_date=("
+                "SELECT MAX(snapshot_date) FROM chat_items WHERE company=? AND site=? AND snapshot_date<?) "
+                "ORDER BY m2 DESC LIMIT 3", (company, s["id"], company, s["id"], snap))]
+            for iid in prev_ids:
+                try:
+                    h = render_page(ctx, urljoin(s["url"], f"/detail/character/{iid}"))
+                    if h:
+                        body = BeautifulSoup(h, "lxml").get_text(" ", strip=True)
+                        dump[f"detail:{iid}"] = [[f"/detail/character/{iid}", re.sub(r"\s+", " ", body)[:3000]]]
+                except Exception as e:  # noqa: BLE001
+                    dump[f"detail:{iid}"] = [["error", type(e).__name__]]
             (dbg / f"{company}_chat_{s['id']}_{snap}.json").write_text(
                 json.dumps(dump, ensure_ascii=False, indent=1), encoding="utf-8")
         # 같은 날 재실행 시 이전(잘못된) 스냅샷 행이 남지 않도록 지우고 다시 쓴다
