@@ -809,19 +809,36 @@ def collect_catalog(ctx, company, ccfg):
 NUM_UNITS = {"만": 1e4, "万": 1e4, "萬": 1e4, "천": 1e3, "千": 1e3, "K": 1e3, "k": 1e3,
              "M": 1e6, "억": 1e8, "億": 1e8, "B": 1e9}
 NUM_RE = re.compile(r"^(\d+(?:[.,]\d+)?)(만|万|萬|천|千|K|k|M|억|億|B)?\+?$")
+# 카드 앞에 붙는 한글 배지 (티즈: "댓글이벤트 4.8K+ 백다운 ...", "무료대화 10.3K+ 도시라의 모험 ...")
+CARD_BADGES = {"댓글이벤트", "무료대화", "이벤트", "신규", "인기"}
+
+
+def _num(tok):
+    m = NUM_RE.match(tok)
+    return float(m.group(1).replace(",", "")) * NUM_UNITS.get(m.group(2), 1) if m else None
 
 
 def parse_card(text):
-    flags, nums, rest = [], [], []
-    for tok in text.split():
-        m = NUM_RE.match(tok)
-        if m and not rest and len(nums) < 2:
-            nums.append(float(m.group(1).replace(",", "")) * NUM_UNITS.get(m.group(2), 1))
-        elif tok.isupper() and tok.isascii() and not nums and not rest:
-            flags.append(tok)
-        else:
-            rest.append(tok)
-    return flags, nums, " ".join(rest)
+    """카드 텍스트 → (flags, [m1, m2], title).
+    두 가지 배치를 모두 처리한다.
+      앞쪽 수치(~2026-12-21): "MULTI VOICE 23만 1.4만 여사친은 SOLO", "640만 18만 신아영"
+      뒤쪽 수치(2026-12-28~): "윤보리 2.1천 104", "下北愛梨 意外と大胆な… 117万 4.8万"
+    뒤쪽 배치는 제목 속 숫자를 잘못 읽지 않도록 끝의 수치 토큰이 정확히 2개 연속일 때만 인정한다.
+    해시태그(#…)는 제목에서 뺀다."""
+    toks = [t for t in text.split() if not t.startswith("#")]
+    flags, i = [], 0
+    while i < len(toks) and _num(toks[i]) is None and (
+            (toks[i].isupper() and toks[i].isascii()) or toks[i] in CARD_BADGES):
+        flags.append(toks[i]); i += 1
+    lead = []
+    while i < len(toks) and len(lead) < 2 and _num(toks[i]) is not None:
+        lead.append(_num(toks[i])); i += 1
+    rest = toks[i:]
+    if lead:
+        return flags, lead, " ".join(rest)
+    if len(rest) >= 3 and _num(rest[-1]) is not None and _num(rest[-2]) is not None:
+        return flags, [_num(rest[-2]), _num(rest[-1])], " ".join(rest[:-2])
+    return flags, [], " ".join(rest)
 
 
 _PW = {}
@@ -856,31 +873,61 @@ def collect_chat_stats(ctx, company, ccfg):
         company TEXT, site TEXT, kind TEXT, item_id TEXT, snapshot_date TEXT, title TEXT,
         m1 REAL, m2 REAL, flags TEXT, PRIMARY KEY (company, site, kind, item_id, snapshot_date))""")
     wk, snap = week_start(ctx.today), ctx.today.isoformat()
-    total_rows, fails = 0, []
+    total_rows, fails, bad = 0, [], []
     for s in sites:
         items = {}
         pat = re.compile(s.get("link_pattern", r"/detail/(content|character)/(\d+)"))
-        for path in s.get("paths", ["/", "/contents", "/ranking"]):
+        def harvest(html):
+            n = 0
+            for a in BeautifulSoup(html, "lxml").find_all("a", href=True):
+                m = pat.search(a["href"])
+                if not m:
+                    continue
+                flags, nums, title = parse_card(re.sub(r"\s+", " ", a.get_text(" ", strip=True)))
+                key = (m.group(1), m.group(2)) if m.lastindex and m.lastindex >= 2 else ("character", m.group(1))
+                old = items.get(key)
+                if old is None or (nums and not old[1]):
+                    items[key] = (flags, nums, title)
+                n += 1
+            return n
+
+        for path in s.get("paths", ["/", "/contents", "/ranking", "/explore"]):
+            url = urljoin(s["url"], path)
             try:
-                html = render_page(ctx, urljoin(s["url"], path)) if s.get("render") else None
+                html = render_page(ctx, url) if s.get("render") else None
                 if html is None:
-                    r = ctx.get(urljoin(s["url"], path))
+                    r = ctx.get(url)
+                    if r.status_code == 404 and path != "/":
+                        continue    # 사이트마다 메뉴 구성이 달라 없는 경로는 실패로 보지 않는다
                     if r.status_code != 200:
                         fails.append(f"{s['id']}{path}:HTTP{r.status_code}"); continue
                     html = r.text
-                for a in BeautifulSoup(html, "lxml").find_all("a", href=True):
-                    m = pat.search(a["href"])
-                    if not m:
-                        continue
-                    flags, nums, title = parse_card(re.sub(r"\s+", " ", a.get_text(" ", strip=True)))
-                    key = (m.group(1), m.group(2)) if m.lastindex and m.lastindex >= 2 else ("character", m.group(1))
-                    old = items.get(key)
-                    if old is None or (nums and not old[1]):
-                        items[key] = (flags, nums, title)
+                found = harvest(html)
+                # 서버 HTML에 카드가 거의 없으면(목록을 JS로 그리는 경우) 브라우저 렌더링으로 한 번 더 읽는다
+                if found < 10 and not s.get("render"):
+                    rendered = render_page(ctx, url)
+                    if rendered:
+                        harvest(rendered)
             except Exception as e:  # noqa: BLE001
                 fails.append(f"{s['id']}{path}:{type(e).__name__}")
         if not items:
+            fails.append(f"{s['id']}:카드 0개")
             continue
+        # 품질 점검 — 사이트 표기가 바뀌면 '수집은 됐는데 수치가 빈' 상태가 조용히 생긴다 (2026-12-28 사례)
+        metric_idx = 0 if s.get("signal_metric", "m2") == "m1" else 1
+        n_items = len(items)
+        n_num = sum(1 for _f, nums, _t in items.values() if len(nums) > metric_idx)
+        prev_n = ctx.con.execute(
+            "SELECT COUNT(*) FROM chat_items WHERE company=? AND site=? AND snapshot_date=("
+            "SELECT MAX(snapshot_date) FROM chat_items WHERE company=? AND site=? AND snapshot_date<?)",
+            (company, s["id"], company, s["id"], snap)).fetchone()[0]
+        if n_num < 0.5 * n_items:
+            bad.append(f"{s['id']}:수치 파싱 {n_num}/{n_items}")
+        if prev_n and n_items < 0.5 * prev_n:
+            bad.append(f"{s['id']}:카드 수 급감 {prev_n}→{n_items}")
+        # 같은 날 재실행 시 이전(잘못된) 스냅샷 행이 남지 않도록 지우고 다시 쓴다
+        ctx.con.execute("DELETE FROM chat_items WHERE company=? AND site=? AND snapshot_date=?",
+                        (company, s["id"], snap))
         for (kind, iid), (flags, nums, title) in items.items():
             ctx.con.execute("INSERT OR REPLACE INTO chat_items VALUES (?,?,?,?,?,?,?,?,?)",
                             (company, s["id"], kind, iid, snap, title, nums[0] if nums else None,
@@ -905,13 +952,18 @@ def collect_chat_stats(ctx, company, ccfg):
                     (company, s["id"], kind, prev_date))}
                 common = [i for i in cur if i in prev and cur[i][0] is not None and prev[i][0] is not None]
                 days = (ctx.today - date.fromisoformat(prev_date)).days or 7
-                d1 = sum(cur[i][0] - prev[i][0] for i in common) * 7 / days     # 주간 환산
                 common2 = [i for i in cur if i in prev and cur[i][1] is not None and prev[i][1] is not None]
-                d2 = sum(cur[i][1] - prev[i][1] for i in common2) * 7 / days
                 new = [i for i in cur if i not in prev]
-                rows += [dict(base, metric=f"{kind}_m1_delta_w", entity=s["id"], value=float(d1), unit="views/week"),
-                         dict(base, metric=f"{kind}_m2_delta_w", entity=s["id"], value=float(d2), unit="chats/week"),
-                         dict(base, metric=f"{kind}_new", entity=s["id"], value=float(len(new)), unit="count")]
+                rows.append(dict(base, metric=f"{kind}_new", entity=s["id"], value=float(len(new)), unit="count"))
+                # 비교 가능한 공통 항목이 없으면 증분을 0으로 쓰지 않고 비워 둔다 (0 = 실제 정체로 오해됨)
+                for metric, com, j, unit in ((f"{kind}_m1_delta_w", common, 0, "views/week"),
+                                             (f"{kind}_m2_delta_w", common2, 1, "chats/week")):
+                    if com:
+                        d = sum(cur[i][j] - prev[i][j] for i in com) * 7 / days     # 주간 환산
+                        rows.append(dict(base, metric=metric, entity=s["id"], value=float(d), unit=unit))
+                    else:
+                        ctx.con.execute("DELETE FROM metrics WHERE company=? AND source='chat_stats' AND metric=? "
+                                        "AND entity=? AND period=?", (company, metric, s["id"], wk))
                 for i in new:   # 신규 작품·캐릭터 = 이벤트로 기록 (IP 태깅은 주간 LLM 작업)
                     db.insert_event(ctx.con, dict(
                         event_id=hashlib.sha1(f"{company}|{s['id']}|{kind}|{i}".encode()).hexdigest()[:16],
@@ -925,6 +977,8 @@ def collect_chat_stats(ctx, company, ccfg):
         db.log_run(ctx.con, company, "chat_stats_issues", "FAILED", 0, "; ".join(fails)[:500])
     if total_rows == 0:
         raise RuntimeError("; ".join(fails) or "카드 0개")
+    if bad:   # 데이터는 저장했지만 품질 미달 → 상태를 FAILED로 드러낸다
+        raise RuntimeError("품질 점검 실패: " + "; ".join(bad))
     return total_rows
 
 
