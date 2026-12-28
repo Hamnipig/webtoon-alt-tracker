@@ -875,7 +875,7 @@ def collect_chat_stats(ctx, company, ccfg):
     wk, snap = week_start(ctx.today), ctx.today.isoformat()
     total_rows, fails, bad = 0, [], []
     for s in sites:
-        items = {}
+        items, pages_seen = {}, {}
         pat = re.compile(s.get("link_pattern", r"/detail/(content|character)/(\d+)"))
         def harvest(html):
             n = 0
@@ -903,11 +903,13 @@ def collect_chat_stats(ctx, company, ccfg):
                         fails.append(f"{s['id']}{path}:HTTP{r.status_code}"); continue
                     html = r.text
                 found = harvest(html)
+                pages_seen[path] = html
                 # 서버 HTML에 카드가 거의 없으면(목록을 JS로 그리는 경우) 브라우저 렌더링으로 한 번 더 읽는다
                 if found < 10 and not s.get("render"):
                     rendered = render_page(ctx, url)
                     if rendered:
                         harvest(rendered)
+                        pages_seen[path] = rendered
             except Exception as e:  # noqa: BLE001
                 fails.append(f"{s['id']}{path}:{type(e).__name__}")
         if not items:
@@ -925,6 +927,15 @@ def collect_chat_stats(ctx, company, ccfg):
             bad.append(f"{s['id']}:수치 파싱 {n_num}/{n_items}")
         if prev_n and n_items < 0.5 * prev_n:
             bad.append(f"{s['id']}:카드 수 급감 {prev_n}→{n_items}")
+        if bad and bad[-1].startswith(s["id"] + ":"):
+            # 진단용: 각 경로의 링크(href·텍스트) 목록을 남겨 표기·경로 변경을 사람이 확인할 수 있게 한다
+            dbg = ROOT / "data" / "debug"
+            dbg.mkdir(parents=True, exist_ok=True)
+            dump = {path: [[a["href"], re.sub(r"\s+", " ", a.get_text(" ", strip=True))[:200]]
+                           for a in BeautifulSoup(h, "lxml").find_all("a", href=True)][:400]
+                    for path, h in pages_seen.items()}
+            (dbg / f"{company}_chat_{s['id']}_{snap}.json").write_text(
+                json.dumps(dump, ensure_ascii=False, indent=1), encoding="utf-8")
         # 같은 날 재실행 시 이전(잘못된) 스냅샷 행이 남지 않도록 지우고 다시 쓴다
         ctx.con.execute("DELETE FROM chat_items WHERE company=? AND site=? AND snapshot_date=?",
                         (company, s["id"], snap))
